@@ -1,0 +1,11 @@
+网上国网只读接入插件 NOTICE
+
+上游协议实现参考
+- MiHomeHub, Services/Utilities/StateGridUtilityProvider.cs
+- 上游仓库：Feiyudevs/MiHomeHub
+- 参考版本：a73bd5937b8a4578ea0eda41739b5fb4fdfba292
+- 原许可证：GPL-3.0-only
+
+本仓库保留 GPL-3.0-only 授权。driver.go 中的 StateGrid SM2/SM3/SM4 加密信封、95598 账户发现及余额解析，是按上述上游实现适配到 ThingsPanel Go 插件运行时的修改。该文件和新增协议文件均标注了上游归属及修改声明。上游原文件未复制进本仓库。
+
+Go 加密原语依赖 github.com/emmansun/gmsm，按其各自许可证分发。详情见依赖仓库及 go.mod/go.sum。

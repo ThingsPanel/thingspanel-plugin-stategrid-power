@@ -1,0 +1,37 @@
+{
+  "id": "stategrid-power",
+  "version": "1.0.0",
+  "kind": "service",
+  "description": "网上国网 ThingsPanel connector",
+  "image_id": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+  "image_platform": "linux/arm64",
+  "entrypoint": "/app",
+  "args": [],
+  "env": [
+    "CONNECTOR_SERVICE_IDENTIFIER=stategrid-power",
+    "CONNECTOR_INSTANCE_ID=stategrid-power-1",
+    "THINGSPANEL_BACKEND_URL=http://backend:9999",
+    "TP_MQTT_BROKER=tcp://mosquitto:1883"
+  ],
+  "health": {
+    "port": 9001,
+    "path": "/health"
+  },
+  "platform": {
+    "binding": "none",
+    "service_identifier": "stategrid-power",
+    "http_port": 9001,
+    "service_plugin": {
+      "name": "stategrid-power",
+      "service_type": 2,
+      "description": "网上国网 ThingsPanel connector",
+      "config": {
+        "sub_topic_prefix": "plugin/stategrid-power/",
+        "http_address": "{alias}:{http_port}"
+      }
+    }
+  },
+  "identity": {
+    "token_env": "TP_PLUGIN_RUNTIME_TOKEN"
+  }
+}

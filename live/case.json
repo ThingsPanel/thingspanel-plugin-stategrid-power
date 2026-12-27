@@ -1,0 +1,34 @@
+{
+  "name": "网上国网单户余额只读模拟",
+  "build_tag": "tpsim",
+  "config": {
+    "source_id": "stategrid-local-sim",
+    "key_code": "sim-key-code",
+    "token": "sim-authorized-session-token",
+    "access_token": "sim-authorized-bearer-token",
+    "access_deadline": 4102444800,
+    "user_info": {
+      "userId": "sim-user",
+      "loginAccount": "simulator"
+    }
+  },
+  "expected": {
+    "balance_yuan": 26.4,
+    "arrears_yuan": 0.0
+  },
+  "boundary": {
+    "source": "live/sim.py synthetic fixture only",
+    "no_real_account": true,
+    "read_only": true,
+    "device_type": "one residential electricity account",
+    "unsupported": [
+      "login/password flow",
+      "daily usage",
+      "monthly bills",
+      "commands and payments",
+      "captcha/security challenge handling",
+      "automatic access-token refresh"
+    ]
+  },
+  "remote_id": "SIM-95598-001"
+}
