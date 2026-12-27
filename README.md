@@ -1,4 +1,6 @@
-# ThingsPanel 网上国网只读插件
+# ThingsPanel 网上国网插件
+
+[在 ThingsPanel 资源中心查看网上国网用电账户的接入说明](https://r.thingspanel.cn/marketplace/plugins/device/stategrid-power)
 
 本插件通过网上国网 95598 网页接口，读取当前已授权会话可访问的电力户号，并采集一个户号的账户余额和历史欠费金额。它不会登录、代付或发送任何控制指令。
 
