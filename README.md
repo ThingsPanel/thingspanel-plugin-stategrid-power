@@ -54,6 +54,8 @@ TP_STATEGRID_TEST_API_BASE=http://localhost:19598/api go build -tags tpsim -o st
 
 ## 测试
 
+[模拟验证记录与适用范围](docs/validation.md)列出了已通过的测试和仍需真实账号确认的项目。
+
 ```sh
 GOMAXPROCS=2 go test ./...
 GOMAXPROCS=2 go test -tags tpsim ./...
