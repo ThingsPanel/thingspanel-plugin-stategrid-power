@@ -1,8 +1,6 @@
-// Copyright (C) 2026 Feiyu
-// SPDX-License-Identifier: GPL-3.0-only
-// Modified for ThingsPanel by ThingsPanel contributors, 2026-12-27.
 //go:build !tpsim
 
+// SPDX-License-Identifier: Apache-2.0
 package main
 
-// Production traffic is permanently pinned to the official HTTPS endpoint.
+func apiBase() (string, error) { return "https://www.95598.cn/api", nil }

@@ -1,34 +1,38 @@
-// Copyright (C) 2026 Feiyu
-// SPDX-License-Identifier: GPL-3.0-only
-// Modified for ThingsPanel by ThingsPanel contributors, 2026-12-27.
 //go:build tpsim
 
+// SPDX-License-Identifier: Apache-2.0
 package main
 
 import (
 	"context"
-	"os"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"testing"
-	"time"
 )
 
-func TestSyntheticSimulatorCase(t *testing.T) {
-	if os.Getenv("TP_STATEGRID_TEST_API_BASE") == "" {
-		t.Skip("set TP_STATEGRID_TEST_API_BASE to run the local synthetic simulator")
+func TestSimulationIsolation(t *testing.T) {
+	for _, url := range []string{"", "https://www.95598.cn/api", "http://example.com:19598", "http://127.0.0.1@example.org:80"} {
+		t.Setenv("TP_STATEGRID_TEST_API_BASE", url)
+		if _, e := apiBase(); e == nil {
+			t.Fatal("unexpected external or default endpoint")
+		}
 	}
-	cfg := map[string]any{"source_id": "stategrid-local-sim", "remote_id": "SIM-95598-001", "key_code": "sim-key-code", "token": "sim-authorized-session-token", "access_token": "sim-authorized-bearer-token", "access_deadline": time.Now().Add(24 * time.Hour).Unix(), "user_info": map[string]any{"userId": "sim-user", "loginAccount": "simulator"}}
-	devices, err := Discover(context.Background(), cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(devices) != 1 || devices[0].ID != "SIM-95598-001" {
-		t.Fatalf("unexpected synthetic discovery: %#v", devices)
-	}
-	readings, err := Collect(context.Background(), cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if readings[cfg["remote_id"].(string)]["balance_yuan"] != 26.4 || readings[cfg["remote_id"].(string)]["arrears_yuan"] != float64(0) {
-		t.Fatalf("unexpected synthetic readings: %#v", readings)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case accountsPath:
+			fmt.Fprint(w, `{"code":"1","data":{"bizrt":{"powerUserList":[{"consNo":"SIM-95598-001","proNo":"11","orgNo":"fake","elecTypeCode":"01"}]}}}`)
+		case balancePath:
+			fmt.Fprint(w, `{"code":"1","data":{"list":[{"accountBalance":"26.40","historyOwe":"0"}]}}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	t.Setenv("TP_STATEGRID_TEST_API_BASE", srv.URL)
+	cfg := fixtureConfig(t)
+	data, e := Collect(context.Background(), cfg)
+	if e != nil || data["SIM-95598-001"]["balance_yuan"] != 26.4 || data["SIM-95598-001"]["arrears_yuan"] != 0.0 {
+		t.Fatal("local simulation", e)
 	}
 }

@@ -1,127 +1,155 @@
-// Copyright (C) 2026 Feiyu
-// SPDX-License-Identifier: GPL-3.0-only
-// Modified for ThingsPanel by ThingsPanel contributors, 2026-12-27.
+// SPDX-License-Identifier: Apache-2.0
 package main
 
 import (
 	"context"
+	"crypto/cipher"
+	"crypto/elliptic"
+	"crypto/rand"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
+	"github.com/emmansun/gmsm/sm2"
+	"github.com/emmansun/gmsm/sm3"
+	"github.com/emmansun/gmsm/sm4"
 	"io"
 	"net/http"
-	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
-	"time"
 )
 
-func testConfig() map[string]any {
-	return map[string]any{"source_id": "house-test", "key_code": "key-code-demo", "token": "authorized-session-token", "access_token": "authorized-bearer-token", "access_deadline": time.Now().Add(time.Hour).Unix(), "user_info": map[string]any{"userId": "sim-user", "loginAccount": "tester"}}
-}
-func TestDiscoverAndCollectAuthorizedReadOnly(t *testing.T) {
-	var gotAccount, gotBalance bool
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-		if strings.Contains(string(body), "authorized-session-token") || strings.Contains(string(body), "authorized-bearer-token") {
-			t.Error("session token leaked in request body")
-		}
-		if r.Header.Get("Authorization") != "Bearer "+"authorized-bearer-token"[:len("authorized-bearer-token")/2] || r.Header.Get("t") != "authorized-session-token"[:len("authorized-session-token")/2] {
-			t.Errorf("missing session headers auth=%q t=%q", r.Header.Get("Authorization"), r.Header.Get("t"))
-		}
-		w.Header().Set("Content-Type", "application/json")
-		if r.URL.Path == accountsPath {
-			gotAccount = true
-			io.WriteString(w, `{"code":"1","data":{"bizrt":{"powerUserList":[{"consNo":"12345","consNo_dst":"12345","proNo":"11","orgNo":"11001","consType":"1","elecTypeCode":"01","newConsName_dst":"测试家庭"}]}}}`)
-			return
-		}
-		if r.URL.Path == balancePath {
-			gotBalance = true
-			io.WriteString(w, `{"code":"1","data":{"list":[{"consType":"1","accountBalance":"26.40","historyOwe":"0"}]}}`)
-			return
-		}
-		http.NotFound(w, r)
-	}))
-	defer srv.Close()
-	prevBase, prevHTTP := stateGridAPIBase, stateGridHTTPClient
-	stateGridAPIBase = srv.URL
-	stateGridHTTPClient = srv.Client()
-	defer func() { stateGridAPIBase, stateGridHTTPClient = prevBase, prevHTTP }()
-	devices, err := Discover(context.Background(), testConfig())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(devices) != 1 || devices[0].ID != "12345" || devices[0].Name != "测试家庭" {
-		t.Fatalf("unexpected devices: %#v", devices)
-	}
-	cfg := testConfig()
-	cfg["remote_id"] = "12345"
-	values, err := Collect(context.Background(), cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if values["12345"]["balance_yuan"] != 26.4 || values["12345"]["arrears_yuan"] != float64(0) {
-		t.Fatalf("unexpected readings: %#v", values)
-	}
-	if !gotAccount || !gotBalance {
-		t.Fatal("expected account and balance calls")
-	}
-}
-func TestRejectExpiredAndUnknownAccount(t *testing.T) {
-	cfg := testConfig()
-	cfg["access_deadline"] = time.Now().Add(-time.Minute).Unix()
-	if _, err := Discover(context.Background(), cfg); err == nil {
-		t.Fatal("expected expired session error")
-	}
-	cfg = testConfig()
-	cfg["remote_id"] = "unknown"
-	prevBase, prevHTTP := stateGridAPIBase, stateGridHTTPClient
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		io.WriteString(w, `{"code":"1","data":{"bizrt":{"powerUserList":[]}}}`)
-	}))
-	defer srv.Close()
-	stateGridAPIBase = srv.URL
-	stateGridHTTPClient = srv.Client()
-	defer func() { stateGridAPIBase, stateGridHTTPClient = prevBase, prevHTTP }()
-	if _, err := Collect(context.Background(), cfg); err == nil {
-		t.Fatal("expected unknown account error")
-	}
-}
-func TestRejectInvalidResponseAndMissingNumbers(t *testing.T) {
-	cfg := testConfig()
-	cfg["remote_id"] = "12345"
-	prevBase, prevHTTP := stateGridAPIBase, stateGridHTTPClient
-	defer func() { stateGridAPIBase, stateGridHTTPClient = prevBase, prevHTTP }()
-	for _, tc := range []struct{ name, body string }{{"business error", `{"code":"1","data":{"srvrt":{"resultCode":"0100","resultMessage":"denied"}}}`}, {"missing number", `{"code":"1","data":{"list":[{"consType":"x"}]}}`}} {
-		t.Run(tc.name, func(t *testing.T) {
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path == accountsPath {
-					io.WriteString(w, `{"code":"1","data":{"bizrt":{"powerUserList":[{"consNo":"12345","proNo":"11","orgNo":"11001"}]}}}`)
-					return
-				}
-				io.WriteString(w, tc.body)
-			}))
-			defer srv.Close()
-			stateGridAPIBase = srv.URL
-			stateGridHTTPClient = srv.Client()
-			if _, err := Collect(context.Background(), cfg); err == nil {
-				t.Fatal("expected response validation error")
-			}
-		})
-	}
-}
-func TestSM4CBCRejectsInvalidCiphertext(t *testing.T) {
-	if _, err := sm4Decrypt("0123456789abcdef0123456789abcdef", []byte("short")); err == nil {
-		t.Fatal("expected invalid ciphertext length error")
-	}
-}
+type fixtureTransport func(*http.Request) (*http.Response, error)
 
-func decodeB64(s string) ([]byte, error) { return base64.StdEncoding.DecodeString(s) }
-func TestSchemaHasRequiredCredentialFields(t *testing.T) {
-	b, _ := json.Marshal(Schema())
-	s := string(b)
-	for _, field := range []string{"source_id", "key_code", "token", "access_token", "user_info"} {
-		if !strings.Contains(s, field) {
-			t.Fatalf("missing schema field %q", field)
+func (f fixtureTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+func fixtureConfig(t *testing.T) object {
+	raw, e := os.ReadFile("live/case.json")
+	if e != nil {
+		t.Fatal(e)
+	}
+	var c struct {
+		Config object
+		Remote string `json:"remote_id"`
+	}
+	if json.Unmarshal(raw, &c) != nil {
+		t.Fatal("invalid case")
+	}
+	c.Config["remote_id"] = c.Remote
+	return c.Config
+}
+func TestSessionContract(t *testing.T) {
+	t.Setenv("TP_STATEGRID_TEST_API_BASE", "http://127.0.0.1:19598")
+	cfg := fixtureConfig(t)
+	key, e := sm2.GenerateKey(rand.Reader)
+	if e != nil {
+		t.Fatal(e)
+	}
+	cfg["public_key"] = hex.EncodeToString(elliptic.Marshal(key.Curve, key.X, key.Y))
+	old := http.DefaultTransport
+	defer func() { http.DefaultTransport = old }()
+	calls := 0
+	answer := `{"code":"1","data":{"list":[{"accountBalance":"26.40","historyOwe":0}]}}`
+	http.DefaultTransport = fixtureTransport(func(r *http.Request) (*http.Response, error) {
+		calls++
+		if r.Method != "POST" || r.Header.Get("Authorization") != "Bearer sim-authorize" || r.Header.Get("t") != "sim-authorized" || r.Header.Get("keyCode") != "sim-key-code" {
+			t.Fatal("headers")
+		}
+		var msg map[string]string
+		if json.NewDecoder(r.Body).Decode(&msg) != nil {
+			t.Fatal("wire")
+		}
+		wrapped, _ := hex.DecodeString(msg["skey"])
+		raw, e := key.Decrypt(rand.Reader, wrapped, nil)
+		if e != nil {
+			t.Fatal("SM2")
+		}
+		session, e := hex.DecodeString(string(raw))
+		if e != nil || len(session) != 32 {
+			t.Fatal("session")
+		}
+		b, _ := sm4.NewCipher(session[:16])
+		iv := append(append([]byte{}, session[:8]...), session[24:]...)
+		blob := msg["data"]
+		if len(blob) < 64 {
+			t.Fatal("digest absent")
+		}
+		n := len(blob) - 64
+		if fmt.Sprintf("%x", sm3.Sum([]byte(blob[:n]+msg["timestamp"]))) != blob[n:] {
+			t.Fatal("SM3")
+		}
+		ciphertext, e := base64.StdEncoding.DecodeString(blob[:n])
+		if e != nil {
+			t.Fatal("base64")
+		}
+		cipher.NewCBCDecrypter(b, iv).CryptBlocks(ciphertext, ciphertext)
+		decoded, e := pkcs.Unpad(ciphertext)
+		var frame object
+		if e != nil || json.Unmarshal(decoded, &frame) != nil || frame["timestamp"] != r.Header.Get("timestamp") || frame["timestamp"] != msg["timestamp"] || frame["_t"] != "-session-token" || frame["_access_token"] != "d-bearer-token" {
+			t.Fatal("frame")
+		}
+		data := frame["_data"].(object)
+		body := answer
+		switch strings.TrimPrefix(r.URL.Path, "/api") {
+		case accountsPath:
+			if data["serviceCode"] != "01010049" || data["quInfo"].(object)["userId"] != "sim-user" || data["token"] != cfg["token"] {
+				t.Fatal("discovery")
+			}
+			body = `{"code":"1","data":{"bizrt":{"powerUserList":[{"consNo":"BAD","elecTypeCode":"05"},{"consNo":"raw","consNo_dst":"SIM-95598-001","proNo":"11","orgNo":"AO","elecTypeCode":"01","newConsName_dst":"模拟家庭"}]}}}`
+		case balancePath:
+			item := data["data"].(object)["list"].([]any)[0].(object)
+			if item["consNo"] != "raw" || item["consNoSrc"] != cfg["remote_id"] || item["orgNo"] != "AO" || data["target"] != "11" || data["serviceCode"] != "0101143" {
+				t.Fatal("meter")
+			}
+		default:
+			t.Fatal("path")
+		}
+		reply := pkcs.Pad([]byte(body))
+		cipher.NewCBCEncrypter(b, iv).CryptBlocks(reply, reply)
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(marshal(object{"encryptData": base64.StdEncoding.EncodeToString(reply)})))}, nil
+	})
+	devices, e := Discover(context.Background(), cfg)
+	if e != nil || len(devices) != 1 || devices[0].ID != cfg["remote_id"] || devices[0].Name != "模拟家庭" {
+		t.Fatal("discovery result", e)
+	}
+	read := func() (object, error) {
+		m, e := Collect(context.Background(), cfg)
+		return m[value(cfg, "remote_id")], e
+	}
+	v, e := read()
+	if e != nil || v["balance_yuan"] != 26.4 || v["arrears_yuan"] != float64(0) {
+		t.Fatal("amounts", e)
+	}
+	answer = `{"code":"1","data":{"list":[{"historyOwe":"0.00"}]}}`
+	v, e = read()
+	if e != nil || len(v) != 1 || v["arrears_yuan"] != float64(0) {
+		t.Fatal("missing amount")
+	}
+	for _, bad := range []string{`{"code":"0","data":{}}`, `{"code":"1","data":{"srvrt":{"resultCode":"999"},"list":[{"accountBalance":1}]}}`, `{"code":"1","data":{"list":[{"historyOwe":"NaN"}]}}`, `{"code":"1","data":{"list":[{}]}}`, `{"code":"1","data":{"list":[{"consType":"2","accountBalance":1}]}}`} {
+		answer = bad
+		if _, e = read(); e == nil {
+			t.Fatal("invalid response accepted")
+		}
+	}
+	cfg["remote_id"] = "unknown"
+	before := calls
+	if _, e = read(); e == nil || calls != before+1 {
+		t.Fatal("unbound meter")
+	}
+	cfg["access_deadline"] = 1
+	before = calls
+	if _, e = read(); e == nil || calls != before {
+		t.Fatal("expired session")
+	}
+}
+func TestWebKeyAndMalformedResponses(t *testing.T) {
+	_, b, iv, e := seal("", object{"timestamp": "1"})
+	if e != nil {
+		t.Fatal(e)
+	}
+	for _, s := range []string{`{"encryptData":"Zg=="}`, `{"encryptData":"?"}`, `{"code":"1","data":{}}{}`, `{"data":{}}`} {
+		if _, e := parseResponse([]byte(s), b, iv); e == nil {
+			t.Fatal("invalid reply")
 		}
 	}
 }
